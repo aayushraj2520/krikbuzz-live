@@ -1,68 +1,74 @@
 import "dotenv/config";
-import http from "node:http";
+import { createServer } from "http";
 import express from "express";
 import next from "next";
 import { WebSocketServer } from "ws";
-
-
-import { authRouter } from './src/server/routes/auth';
+import { authRouter } from "./src/server/routes/auth";
 import { matchesRouter } from "./src/server/routes/matches";
+import { startDemoSimulator } from "./src/server/simulator/engine";
+import { wsHub } from "./src/server/ws/hub";
 
 const dev = process.env.NODE_ENV !== "production";
+const hostname = "0.0.0.0";
 const port = Number(process.env.PORT) || 3000;
 
-const app = next({ dev });
-const handle = app.getRequestHandler();
+const nextApp = next({ dev, hostname, port });
+const handle = nextApp.getRequestHandler();
 
-async function bootstrap() {
-  await app.prepare();
-
+nextApp.prepare().then(() => {
   const expressApp = express();
   expressApp.use(express.json());
 
-  // 1. Required Contract: Health Check
+  // Health check endpoint (required contract)
   expressApp.get("/api/health", (_req, res) => {
     res.json({ status: "ok" });
   });
 
-  // (Step 2, 3, 4 में बाकी /api/* routes यहाँ mount होंगे)
+  // Mount REST API routes
   expressApp.use("/api/auth", authRouter);
   expressApp.use("/api/matches", matchesRouter);
 
-
-  // 2. बाकी सारे routes Next.js handle करेगा
-  expressApp.all("/{*splat}", (req, res) => {
-    return handle(req, res);
+  // Create single HTTP server routing /api/* to Express and everything else to Next.js
+  const httpServer = createServer((req, res) => {
+    const url = req.url || "/";
+    if (url.startsWith("/api/")) {
+      expressApp(req, res);
+    } else {
+      handle(req, res);
+    }
   });
 
-  const server = http.createServer(expressApp);
-
-  // 3. Native WebSocket Server on /ws (noServer mode ताकि Next.js HMR से conflict न हो)
+  // Create WebSocket server in noServer mode for /ws
   const wss = new WebSocketServer({ noServer: true });
+  const nextUpgradeHandler = nextApp.getUpgradeHandler();
 
-  server.on("upgrade", (request, socket, head) => {
-    const url = new URL(request.url || "/", `http://${request.headers.host}`);
+  httpServer.on("upgrade", (req, socket, head) => {
+    const url = new URL(
+      req.url || "/",
+      `http://${req.headers.host || "localhost"}`,
+    );
 
     if (url.pathname === "/ws") {
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit("connection", ws, request);
+      const matchId = url.searchParams.get("matchId") || "demo";
+      const rawSince = url.searchParams.get("since");
+      const since =
+        rawSince !== null &&
+        Number.isInteger(Number(rawSince)) &&
+        Number(rawSince) >= 0
+          ? Number(rawSince)
+          : 0;
+
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wsHub.handleConnection(ws, matchId, since);
       });
+    } else {
+      // Forward Next.js dev HMR WebSocket upgrades
+      nextUpgradeHandler(req, socket, head);
     }
-    // Next.js HMR (/_next/webpack-hmr) को touch नहीं करेंगे
   });
 
-  wss.on("connection", (ws) => {
-    ws.send(
-      JSON.stringify({ type: "connected", message: "Krikbuzz WS ready" }),
-    );
+  httpServer.listen(port, () => {
+    console.log(`> Krikbuzz Live ready on http://localhost:${port}`);
+    startDemoSimulator();
   });
-
-  server.listen(port, () => {
-    console.log(`🚀 Krikbuzz Live running on http://localhost:${port}`);
-  });
-}
-
-bootstrap().catch((err) => {
-  console.error("Failed to start server:", err);
-  process.exit(1);
 });

@@ -9,6 +9,8 @@ import {
   formatOvers,
   getTotalLegalBalls,
 } from "../utils/scorecard";
+import { requireAdmin, requireAuth } from "../middleware/auth";
+import { bowlNextBall } from "../simulator/engine";
 
 export const matchesRouter = Router();
 
@@ -115,5 +117,20 @@ matchesRouter.get("/:id/balls", async (req, res) => {
   } catch (err) {
     console.error("Error fetching balls:", err);
     res.status(500).json({ error: "Failed to fetch balls" });
+  }
+});
+
+
+
+// POST /api/matches/:id/simulate (Admin only: manually trigger the next ball)
+matchesRouter.post("/:id/simulate", requireAuth, requireAdmin, async (req, res) => {
+  const matchId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+
+  try {
+    const result = await bowlNextBall(matchId);
+    res.status(201).json(result);
+  } catch (err) {
+    console.error("Error simulating ball:", err);
+    res.status(404).json({ error: "Match not found or simulation failed" });
   }
 });
