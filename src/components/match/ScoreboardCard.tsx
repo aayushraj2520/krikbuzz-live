@@ -2,6 +2,7 @@
 
 import { FiBell, FiBellOff } from "react-icons/fi";
 import type { BallData, MatchData } from "@/types/match";
+import { RecentBallsStrip } from "./RecentBallsStrip";
 
 interface ScoreboardCardProps {
   match: MatchData;
@@ -14,22 +15,6 @@ interface ScoreboardCardProps {
   onToggleAlerts?: () => void;
 }
 
-function getBallChipStyle(ball: BallData) {
-  if (ball.isWicket) return "bg-red-600 text-white";
-  if (ball.runs === 6) return "bg-[#009270] text-white";
-  if (ball.runs === 4) return "bg-emerald-600 text-white";
-  if (ball.isExtra) return "bg-amber-500 text-black";
-  if (ball.runs === 0)
-    return "bg-zinc-200 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400";
-  return "bg-zinc-300 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-100";
-}
-
-function getBallLabel(ball: BallData) {
-  if (ball.isWicket) return "W";
-  if (ball.isExtra) return ball.extraType || "EX";
-  return String(ball.runs);
-}
-
 export function ScoreboardCard({
   match,
   recentBalls,
@@ -40,35 +25,46 @@ export function ScoreboardCard({
   alertsEnabled,
   onToggleAlerts,
 }: ScoreboardCardProps) {
-  const lastSix = recentBalls.slice(0, 6).reverse();
+  // 1. Derived state
+  const statusSummary = match.resultText
+    ? match.resultText
+    : match.targetRuns !== null && match.runsNeeded !== null
+      ? `${match.battingTeam} need ${match.runsNeeded} run${match.runsNeeded === 1 ? "" : "s"} in ${match.ballsRemaining} ball${match.ballsRemaining === 1 ? "" : "s"} (Target ${match.targetRuns})`
+      : match.tossText;
 
+  // 2. Render
   return (
-    <section className="rounded-xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-[#131316]">
-      <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-        <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+    <section
+      aria-label="Live scoreboard"
+      className="rounded-xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-[#16161a]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+        <h1 className="font-semibold text-zinc-800 dark:text-zinc-100">
           {match.title}
-        </span>
+        </h1>
+
         <div className="flex items-center gap-2">
           {alertsSupported && onToggleAlerts && (
             <button
               type="button"
               onClick={onToggleAlerts}
+              aria-pressed={alertsEnabled}
               aria-label={
                 alertsEnabled ? "Disable wicket alerts" : "Enable wicket alerts"
               }
               title={
                 alertsEnabled ? "Wicket alerts ON" : "Enable wicket alerts"
               }
-              className={`flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold transition ${
+              className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#009270] ${
                 alertsEnabled
-                  ? "bg-red-600/15 text-red-500"
-                  : "bg-zinc-100 text-zinc-500 hover:text-zinc-800 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                  ? "bg-red-600/15 text-red-600 dark:text-red-400"
+                  : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:text-white"
               }`}
             >
               {alertsEnabled ? (
-                <FiBell className="h-3 w-3" />
+                <FiBell className="h-3 w-3" aria-hidden="true" />
               ) : (
-                <FiBellOff className="h-3 w-3" />
+                <FiBellOff className="h-3 w-3" aria-hidden="true" />
               )}
               <span className="hidden sm:inline">
                 {alertsEnabled ? "Wicket Alerts" : "Alerts Off"}
@@ -81,20 +77,20 @@ export function ScoreboardCard({
               type="button"
               onClick={onSimulateBall}
               disabled={simulating}
-              className="rounded bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-black hover:bg-amber-300 disabled:opacity-60"
+              className="rounded-md bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-zinc-950 transition hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-60"
             >
               {simulating ? "Bowling..." : "+ Bowl Ball"}
             </button>
           )}
 
-          <span className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold uppercase text-[#009270]">
+          <span className="rounded-md bg-emerald-500/10 px-2 py-1 font-mono text-[11px] font-semibold uppercase text-[#007a5e] dark:text-emerald-400">
             Innings {match.currentInnings}
           </span>
         </div>
       </div>
 
       {match.innings1Score && (
-        <div className="mt-2 font-mono text-sm text-zinc-500 dark:text-zinc-400">
+        <div className="mt-2 font-mono text-sm tabular-nums text-zinc-600 dark:text-zinc-400">
           1st Inn: <span className="font-semibold">{match.innings1Score}</span>
         </div>
       )}
@@ -104,15 +100,15 @@ export function ScoreboardCard({
           <span className="text-xl font-extrabold tracking-tight">
             {match.battingTeam}
           </span>
-          <span className="font-mono text-3xl font-bold tracking-tight">
+          <span className="font-mono text-3xl font-bold tracking-tight tabular-nums">
             {match.totalRuns}/{match.wickets}
           </span>
-          <span className="font-mono text-sm text-zinc-500 dark:text-zinc-400">
+          <span className="font-mono text-sm tabular-nums text-zinc-600 dark:text-zinc-400">
             ({match.overs} ov)
           </span>
         </div>
 
-        <div className="text-right font-mono text-xs text-zinc-500 dark:text-zinc-400">
+        <div className="text-right font-mono text-xs tabular-nums text-zinc-600 dark:text-zinc-400">
           <div>
             CRR:{" "}
             <span className="font-semibold text-zinc-900 dark:text-zinc-100">
@@ -122,7 +118,7 @@ export function ScoreboardCard({
           {match.requiredRunRate !== null && (
             <div>
               RRR:{" "}
-              <span className="font-semibold text-[#009270]">
+              <span className="font-semibold text-[#007a5e] dark:text-emerald-400">
                 {match.requiredRunRate.toFixed(2)}
               </span>
             </div>
@@ -130,31 +126,13 @@ export function ScoreboardCard({
         </div>
       </div>
 
-      <div className="mt-2.5 text-xs font-medium text-[#009270] dark:text-emerald-400">
-        {match.resultText
-          ? match.resultText
-          : match.targetRuns !== null && match.runsNeeded !== null
-            ? `${match.battingTeam} need ${match.runsNeeded} run${match.runsNeeded === 1 ? "" : "s"} in ${match.ballsRemaining} ball${match.ballsRemaining === 1 ? "" : "s"} (Target ${match.targetRuns})`
-            : match.tossText}
-      </div>
-
-      {lastSix.length > 0 && (
-        <div className="mt-3 flex items-center gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800/80">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            Recent
-          </span>
-          <div className="flex items-center gap-1.5">
-            {lastSix.map((b) => (
-              <span
-                key={b.id}
-                className={`flex h-7 w-7 items-center justify-center rounded-full font-mono text-xs font-bold ${getBallChipStyle(b)}`}
-              >
-                {getBallLabel(b)}
-              </span>
-            ))}
-          </div>
-        </div>
+      {statusSummary && (
+        <p className="mt-2.5 text-xs font-medium text-[#007a5e] dark:text-emerald-400">
+          {statusSummary}
+        </p>
       )}
+
+      <RecentBallsStrip balls={recentBalls} />
     </section>
   );
 }

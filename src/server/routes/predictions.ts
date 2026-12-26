@@ -1,8 +1,8 @@
 import { Router } from "express";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { matches, predictions, users } from "@/db/schema";
+import { balls, matches, predictions, users } from "@/db/schema";
 import { requireAuth } from "../middleware/auth";
 import { MAX_OVERS_PER_INNINGS } from "../utils/scorecard";
 
@@ -12,6 +12,34 @@ const createPredictionSchema = z.object({
   innings: z.number().int().min(1).max(2),
   over: z.number().int().min(1).max(MAX_OVERS_PER_INNINGS),
   bucket: z.enum(["0-5", "6-10", "11+"]),
+});
+
+// GET /api/matches/:id/predictions/me (fan's predictions for the match)
+predictionsRouter.get("/:id/predictions/me", requireAuth, async (req, res) => {
+  const matchId = Array.isArray(req.params.id)
+    ? req.params.id[0]
+    : req.params.id;
+  const userId = req.user!.id;
+
+  try {
+    const rows = await db
+      .select({
+        id: predictions.id,
+        innings: predictions.innings,
+        over: predictions.over,
+        bucket: predictions.bucket,
+        pointsAwarded: predictions.pointsAwarded,
+      })
+      .from(predictions)
+      .where(
+        and(eq(predictions.matchId, matchId), eq(predictions.userId, userId)),
+      );
+
+    res.json({ predictions: rows });
+  } catch (err) {
+    console.error("Fetch user predictions error:", err);
+    res.status(500).json({ error: "Failed to fetch predictions" });
+  }
 });
 
 // POST /api/matches/:id/predictions
@@ -41,19 +69,32 @@ predictionsRouter.post("/:id/predictions", requireAuth, async (req, res) => {
       return;
     }
 
-    // Lock check: reject if the target over has already started or finished
+    // Also verify whether any delivery (including an opening wide/no-ball) has started this over
+    const [firstBallInTargetOver] = await db
+      .select({ id: balls.id })
+      .from(balls)
+      .where(
+        and(
+          eq(balls.matchId, matchId),
+          eq(balls.innings, innings),
+          eq(balls.over, over),
+          gt(balls.seq, match.matchStartSeq),
+        ),
+      )
+      .limit(1);
+
     const isPastInnings = innings < match.currentInnings;
     const isSameInningsLocked =
       innings === match.currentInnings &&
       (over <= match.currentOver ||
-        (over === match.currentOver + 1 && match.legalBallsInOver > 0));
+        (over === match.currentOver + 1 && match.legalBallsInOver > 0) ||
+        Boolean(firstBallInTargetOver));
 
     if (match.status === "completed" || isPastInnings || isSameInningsLocked) {
       res.status(409).json({ error: "Predictions are locked for this over" });
       return;
     }
 
-    // Check if the fan already predicted for this over
     const existing = await db
       .select({ id: predictions.id })
       .from(predictions)
@@ -68,11 +109,9 @@ predictionsRouter.post("/:id/predictions", requireAuth, async (req, res) => {
       .limit(1);
 
     if (existing.length > 0) {
-      res
-        .status(409)
-        .json({
-          error: "You have already submitted a prediction for this over",
-        });
+      res.status(409).json({
+        error: "You have already submitted a prediction for this over",
+      });
       return;
     }
 

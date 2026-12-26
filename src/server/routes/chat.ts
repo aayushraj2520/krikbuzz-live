@@ -55,7 +55,7 @@ chatRouter.post("/:id/chat", requireAuth, async (req, res) => {
   const { text } = parsed.data;
 
   try {
-    // 1. Enforce Upstash Redis rate limit (5 messages per 10 seconds)
+    // 1. Enforce sliding-window rate limit (5 messages per 10 seconds per user)
     const rateLimit = await checkChatRateLimit(user.id);
     if (!rateLimit.allowed) {
       res.status(429).json({
@@ -76,7 +76,7 @@ chatRouter.post("/:id/chat", requireAuth, async (req, res) => {
       return;
     }
 
-    // 3. Run Gemini Flash-Lite AI moderation (blocks abuse with HTTP 422)
+    // 3. Run heuristic + Groq AI moderation (blocks abuse with HTTP 422)
     const moderation = await moderateChatMessage(text);
     if (!moderation.allowed) {
       res.status(422).json({

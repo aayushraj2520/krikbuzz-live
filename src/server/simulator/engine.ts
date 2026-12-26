@@ -1,13 +1,13 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { balls, matches } from "@/db/schema";
-import { enrichMatch } from "../routes/matches";
-import { scoreOverPredictions } from "../utils/predictions";
-import { MAX_OVERS_PER_INNINGS, formatOvers } from "../utils/scorecard";
 import {
   generateBallCommentaryAsync,
   generateInningsSummaryAsync,
 } from "../ai/commentary";
+import { enrichMatch } from "../utils/matchEnricher";
+import { scoreOverPredictions } from "../utils/predictions";
+import { MAX_OVERS_PER_INNINGS, formatOvers } from "../utils/scorecard";
 import { wsHub } from "../ws/hub";
 
 const SQUADS: Record<string, { batters: string[]; bowlers: string[] }> = {
@@ -52,9 +52,9 @@ const SQUADS: Record<string, { batters: string[]; bowlers: string[] }> = {
 };
 
 const WICKET_TYPES = ["caught", "bowled", "lbw", "run out"] as const;
+const BALL_RETENTION_WINDOW = 400;
 
-// Generate a realistic random delivery outcome
-function generateDeliveryOutcome() {
+export function generateDeliveryOutcome() {
   const roll = Math.random();
 
   if (roll < 0.28) {
@@ -147,213 +147,258 @@ function generateDeliveryOutcome() {
   };
 }
 
-// Bowl one delivery for a match, persist to DB, update snapshot, and broadcast via WS
+/**
+ * Bowl one delivery inside an atomic PostgreSQL transaction (`FOR UPDATE` row lock)
+ * so concurrent ticks, admin triggers, or multi-instance writers can never collide
+ * on `(match_id, seq)` or leave `matches.lastSeq` out of sync with `balls`.
+ */
 export async function bowlNextBall(matchId: string) {
-  const [match] = await db
-    .select()
-    .from(matches)
-    .where(eq(matches.id, matchId))
-    .limit(1);
+  const txResult = await db.transaction(async (tx) => {
+    const [match] = await tx
+      .select()
+      .from(matches)
+      .where(eq(matches.id, matchId))
+      .for("update")
+      .limit(1);
 
-  if (!match) {
-    throw new Error(`Match ${matchId} not found`);
-  }
+    if (!match) {
+      throw new Error(`Match ${matchId} not found`);
+    }
 
-  // If the previous match finished, start a fresh match loop while keeping seq strictly increasing
-  let activeMatch = match;
-  if (match.status === "completed") {
-    const teamABatsFirst = Math.random() < 0.5;
-    const battingTeam = teamABatsFirst ? match.teamA : match.teamB;
-    const tossText = `${battingTeam} won the toss and elected to bat`;
+    const [seqRow] = await tx
+      .select({ maxSeq: sql<number>`coalesce(max(${balls.seq}), 0)::int` })
+      .from(balls)
+      .where(eq(balls.matchId, matchId));
 
-    const [resetMatch] = await db
+    const currentHighSeq = Math.max(match.lastSeq, seqRow?.maxSeq ?? 0);
+    let activeMatch = match;
+    let shouldClearSummary = false;
+
+    if (match.status === "completed") {
+      const teamABatsFirst = Math.random() < 0.5;
+      const battingTeam = teamABatsFirst ? match.teamA : match.teamB;
+      const tossText = `${battingTeam} won the toss and elected to bat`;
+      shouldClearSummary = true;
+
+      // Prune older ball history beyond the retention window so the demo loop stays bounded
+      const pruneCutoff = currentHighSeq - BALL_RETENTION_WINDOW;
+      if (pruneCutoff > 0) {
+        await tx
+          .delete(balls)
+          .where(and(eq(balls.matchId, matchId), lt(balls.seq, pruneCutoff)));
+      }
+
+      const [resetMatch] = await tx
+        .update(matches)
+        .set({
+          status: "live",
+          battingTeam,
+          tossText,
+          innings1Score: null,
+          targetRuns: null,
+          resultText: null,
+          currentInnings: 1,
+          currentOver: 0,
+          legalBallsInOver: 0,
+          totalRuns: 0,
+          wickets: 0,
+          lastSeq: currentHighSeq,
+          matchStartSeq: currentHighSeq,
+        })
+        .where(eq(matches.id, matchId))
+        .returning();
+
+      activeMatch = resetMatch;
+    }
+
+    const bowlingTeam =
+      activeMatch.battingTeam === activeMatch.teamA
+        ? activeMatch.teamB
+        : activeMatch.teamA;
+
+    const battingSquad = SQUADS[activeMatch.battingTeam] ?? SQUADS.IND;
+    const bowlingSquad = SQUADS[bowlingTeam] ?? SQUADS.AUS;
+
+    const outcome = generateDeliveryOutcome();
+    const nextSeq = currentHighSeq + 1;
+
+    const ballOver = activeMatch.currentOver + 1;
+    const nextLegalBalls = outcome.isLegal
+      ? activeMatch.legalBallsInOver + 1
+      : activeMatch.legalBallsInOver;
+
+    const strikerIndex = Math.min(
+      activeMatch.wickets + (nextLegalBalls % 2),
+      battingSquad.batters.length - 1,
+    );
+    const batsman = battingSquad.batters[strikerIndex];
+    const bowler =
+      bowlingSquad.bowlers[activeMatch.currentOver % bowlingSquad.bowlers.length];
+
+    const [newBall] = await tx
+      .insert(balls)
+      .values({
+        matchId,
+        seq: nextSeq,
+        innings: activeMatch.currentInnings,
+        over: ballOver,
+        ballInOver: outcome.isLegal
+          ? nextLegalBalls
+          : Math.max(1, nextLegalBalls),
+        runs: outcome.runs,
+        batRuns: outcome.batRuns,
+        isExtra: outcome.isExtra,
+        extraType: outcome.extraType,
+        isLegal: outcome.isLegal,
+        isWicket: outcome.isWicket,
+        wicketType: outcome.wicketType,
+        batsman,
+        bowler,
+        commentary: null,
+      })
+      .returning();
+
+    let totalRuns = activeMatch.totalRuns + outcome.runs;
+    let wickets = activeMatch.wickets + (outcome.isWicket ? 1 : 0);
+    let currentOver = activeMatch.currentOver;
+    let legalBallsInOver = nextLegalBalls;
+
+    const overCompleted = legalBallsInOver >= 6;
+    if (overCompleted) {
+      currentOver += 1;
+      legalBallsInOver = 0;
+    }
+
+    let currentInnings = activeMatch.currentInnings;
+    let battingTeam = activeMatch.battingTeam;
+    let innings1Score = activeMatch.innings1Score;
+    let targetRuns = activeMatch.targetRuns;
+    let resultText = activeMatch.resultText;
+    let status: "upcoming" | "live" | "completed" = "live";
+
+    const inningsEnded = currentOver >= MAX_OVERS_PER_INNINGS || wickets >= 10;
+    let matchCompleted = false;
+
+    if (currentInnings === 1 && inningsEnded) {
+      innings1Score = `${battingTeam} ${totalRuns}/${wickets} (${formatOvers(currentOver, legalBallsInOver)})`;
+      targetRuns = totalRuns + 1;
+      currentInnings = 2;
+      battingTeam = bowlingTeam;
+      totalRuns = 0;
+      wickets = 0;
+      currentOver = 0;
+      legalBallsInOver = 0;
+    } else if (currentInnings === 2) {
+      const chaseComplete = targetRuns !== null && totalRuns >= targetRuns;
+
+      if (chaseComplete) {
+        status = "completed";
+        matchCompleted = true;
+        const wicketsLeft = 10 - wickets;
+        resultText = `${battingTeam} won by ${wicketsLeft} wicket${wicketsLeft === 1 ? "" : "s"}`;
+      } else if (inningsEnded) {
+        status = "completed";
+        matchCompleted = true;
+        const target = targetRuns ?? totalRuns + 1;
+        if (totalRuns === target - 1) {
+          resultText = "Match Tied";
+        } else {
+          const margin = target - 1 - totalRuns;
+          resultText = `${bowlingTeam} won by ${margin} run${margin === 1 ? "" : "s"}`;
+        }
+      }
+    }
+
+    const [updatedMatch] = await tx
       .update(matches)
       .set({
-        status: "live",
+        status,
         battingTeam,
-        tossText,
-        innings1Score: null,
-        targetRuns: null,
-        resultText: null,
-        currentInnings: 1,
-        currentOver: 0,
-        legalBallsInOver: 0,
-        totalRuns: 0,
-        wickets: 0,
-        matchStartSeq: match.lastSeq,
+        innings1Score,
+        targetRuns,
+        resultText,
+        currentInnings,
+        currentOver,
+        legalBallsInOver,
+        totalRuns,
+        wickets,
+        lastSeq: nextSeq,
       })
       .where(eq(matches.id, matchId))
       .returning();
 
-    activeMatch = resetMatch;
-  }
-
-  const bowlingTeam =
-    activeMatch.battingTeam === activeMatch.teamA
-      ? activeMatch.teamB
-      : activeMatch.teamA;
-
-  const battingSquad = SQUADS[activeMatch.battingTeam] ?? SQUADS.IND;
-  const bowlingSquad = SQUADS[bowlingTeam] ?? SQUADS.AUS;
-
-  const outcome = generateDeliveryOutcome();
-  const nextSeq = activeMatch.lastSeq + 1;
-
-  // 1-indexed over number for the ball record
-  const ballOver = activeMatch.currentOver + 1;
-  const nextLegalBalls = outcome.isLegal
-    ? activeMatch.legalBallsInOver + 1
-    : activeMatch.legalBallsInOver;
-
-  const strikerIndex = Math.min(
-    activeMatch.wickets + (nextLegalBalls % 2),
-    battingSquad.batters.length - 1,
-  );
-  const batsman = battingSquad.batters[strikerIndex];
-  const bowler =
-    bowlingSquad.bowlers[activeMatch.currentOver % bowlingSquad.bowlers.length];
-
-  // 1. Insert the new ball into the append-only balls table
-  const [newBall] = await db
-    .insert(balls)
-    .values({
-      matchId,
-      seq: nextSeq,
-      innings: activeMatch.currentInnings,
-      over: ballOver,
-      ballInOver: outcome.isLegal
-        ? nextLegalBalls
-        : Math.max(1, nextLegalBalls),
-      runs: outcome.runs,
-      batRuns: outcome.batRuns,
-      isExtra: outcome.isExtra,
-      extraType: outcome.extraType,
-      isLegal: outcome.isLegal,
-      isWicket: outcome.isWicket,
-      wicketType: outcome.wicketType,
-      batsman,
-      bowler,
-      commentary: null, // AI commentary will fill this asynchronously in Step 5
-    })
-    .returning();
-
-  // 2. Compute updated scoreboard state
-  let totalRuns = activeMatch.totalRuns + outcome.runs;
-  let wickets = activeMatch.wickets + (outcome.isWicket ? 1 : 0);
-  let currentOver = activeMatch.currentOver;
-  let legalBallsInOver = nextLegalBalls;
-
-  const overCompleted = legalBallsInOver >= 6;
-  if (overCompleted) {
-    currentOver += 1;
-    legalBallsInOver = 0;
-  }
-
-  let currentInnings = activeMatch.currentInnings;
-  let battingTeam = activeMatch.battingTeam;
-  let innings1Score = activeMatch.innings1Score;
-  let targetRuns = activeMatch.targetRuns;
-  let resultText = activeMatch.resultText;
-  let status: "upcoming" | "live" | "completed" = "live";
-
-  const inningsEnded = currentOver >= MAX_OVERS_PER_INNINGS || wickets >= 10;
-  let matchCompleted = false;
-
-  if (currentInnings === 1 && inningsEnded) {
-    // Switch to Innings 2
-    innings1Score = `${battingTeam} ${totalRuns}/${wickets} (${formatOvers(currentOver, legalBallsInOver)})`;
-    targetRuns = totalRuns + 1;
-    currentInnings = 2;
-    battingTeam = bowlingTeam;
-    totalRuns = 0;
-    wickets = 0;
-    currentOver = 0;
-    legalBallsInOver = 0;
-  } else if (currentInnings === 2) {
-    const chaseComplete = targetRuns !== null && totalRuns >= targetRuns;
-
-    if (chaseComplete) {
-      status = "completed";
-      matchCompleted = true;
-      const wicketsLeft = 10 - wickets;
-      resultText = `${battingTeam} won by ${wicketsLeft} wicket${wicketsLeft === 1 ? "" : "s"}`;
-    } else if (inningsEnded) {
-      status = "completed";
-      matchCompleted = true;
-      const target = targetRuns ?? totalRuns + 1;
-      if (totalRuns === target - 1) {
-        resultText = "Match Tied";
-      } else {
-        const margin = target - 1 - totalRuns;
-        resultText = `${bowlingTeam} won by ${margin} run${margin === 1 ? "" : "s"}`;
-      }
-    }
-  }
-
-  // 3. Persist updated match snapshot
-  const [updatedMatch] = await db
-    .update(matches)
-    .set({
-      status,
-      battingTeam,
+    return {
+      newBall,
+      updatedMatch,
+      completedInnings: activeMatch.currentInnings,
+      matchStartSeq: activeMatch.matchStartSeq,
+      ballOver,
+      overCompleted,
+      inningsEnded,
+      matchCompleted,
+      shouldClearSummary,
+      nextBattingTeam: battingTeam,
       innings1Score,
       targetRuns,
-      resultText,
-      currentInnings,
-      currentOver,
-      legalBallsInOver,
-      totalRuns,
-      wickets,
-      lastSeq: nextSeq,
-    })
-    .where(eq(matches.id, matchId))
-    .returning();
+    };
+  });
 
-  const enrichedMatch = enrichMatch(updatedMatch);
+  if (txResult.shouldClearSummary) {
+    wsHub.clearMatchSummary(matchId);
+  }
 
-  // 4. Fan out to every connected WebSocket client immediately
-  wsHub.broadcastBall(matchId, newBall.seq, {
-    ball: newBall,
+  const enrichedMatch = enrichMatch(txResult.updatedMatch);
+
+  wsHub.broadcastBall(matchId, txResult.newBall.seq, {
+    ball: txResult.newBall,
     match: enrichedMatch,
   });
 
-  // 5. Generate AI commentary asynchronously (non-blocking)
   const scoreContext = `${enrichedMatch.battingTeam} ${enrichedMatch.totalRuns}/${enrichedMatch.wickets} (${enrichedMatch.overs} ov)`;
-  void generateBallCommentaryAsync(newBall, scoreContext);
+  void generateBallCommentaryAsync(txResult.newBall, scoreContext);
 
-  // 6. Generate AI summary when innings 1 or the match finishes
-  if ((activeMatch.currentInnings === 1 && inningsEnded) || matchCompleted) {
-    const summaryContext = matchCompleted
+  if (
+    (txResult.completedInnings === 1 && txResult.inningsEnded) ||
+    txResult.matchCompleted
+  ) {
+    const summaryContext = txResult.matchCompleted
       ? `Match Completed: ${enrichedMatch.title}. Innings 1: ${enrichedMatch.innings1Score}. Result: ${enrichedMatch.resultText}.`
-      : `Innings 1 Completed: ${innings1Score}. Target for ${battingTeam}: ${targetRuns} runs in 5 overs.`;
+      : `Innings 1 Completed: ${txResult.innings1Score}. Target for ${txResult.nextBattingTeam}: ${txResult.targetRuns} runs in 5 overs.`;
     void generateInningsSummaryAsync(
       matchId,
-      activeMatch.currentInnings,
+      txResult.completedInnings,
       summaryContext,
     );
   }
 
-  // 7. Score predictions whenever an over, innings, or match completes
-  if (overCompleted || inningsEnded || matchCompleted) {
+  if (
+    txResult.overCompleted ||
+    txResult.inningsEnded ||
+    txResult.matchCompleted
+  ) {
     await scoreOverPredictions(
       matchId,
-      activeMatch.currentInnings,
-      ballOver,
-      activeMatch.matchStartSeq,
+      txResult.completedInnings,
+      txResult.ballOver,
+      txResult.matchStartSeq,
     );
   }
 
-  return { ball: newBall, match: enrichedMatch };
+  return { ball: txResult.newBall, match: enrichedMatch };
 }
 
-// Start the always-live 'demo' simulator (1 ball every 3 seconds, looping forever)
 let simulatorTimer: NodeJS.Timeout | null = null;
 let isTickRunning = false;
 
 export async function startDemoSimulator() {
   if (simulatorTimer) return;
 
-  // Auto-heal: sync matches.lastSeq with max(balls.seq) in case of a mid-tick restart
+  if (process.env.ENABLE_SIMULATOR === "false") {
+    console.log("Demo simulator disabled via ENABLE_SIMULATOR=false.");
+    return;
+  }
+
+  // Startup sync so matches.lastSeq matches max(balls.seq) before the first tick
   try {
     const [row] = await db
       .select({ maxSeq: sql<number>`coalesce(max(${balls.seq}), 0)::int` })

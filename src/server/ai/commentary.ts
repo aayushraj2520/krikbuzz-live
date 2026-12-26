@@ -9,15 +9,15 @@ type BallRow = typeof balls.$inferSelect;
 
 /**
  * Deterministic 0ms fallback commentary.
- * Decision: Guarantees instant, accurate commentary when no viewers are connected,
- * on routine dot/single balls (to save API quota), or if Groq hits rate limits/timeouts.
+ * Guarantees instant, accurate commentary when no viewers are connected,
+ * on routine dot/single balls (to preserve API quota), or on LLM timeouts.
  */
-function buildFallbackCommentary(ball: BallRow): string {
+export function buildFallbackCommentary(ball: BallRow): string {
   if (ball.isWicket) {
     return `OUT! ${ball.batsman} is ${ball.wicketType || "dismissed"} off ${ball.bowler}!`;
   }
   if (ball.isExtra) {
-    return `${ball.extraType} signaled by the umpire — ${ball.runs} extra run${ball.runs === 1 ? "" : "s"} added.`;
+    return `${ball.extraType} signaled by the umpire - ${ball.runs} extra run${ball.runs === 1 ? "" : "s"} added.`;
   }
   if (ball.runs === 6) {
     return `SIX! ${ball.batsman} launches ${ball.bowler} high over the boundary!`;
@@ -26,15 +26,15 @@ function buildFallbackCommentary(ball: BallRow): string {
     return `FOUR! Crisp boundary by ${ball.batsman} off ${ball.bowler}.`;
   }
   if (ball.runs === 0) {
-    return `Dot ball — ${ball.bowler} keeps it tight against ${ball.batsman}.`;
+    return `Dot ball - ${ball.bowler} keeps it tight against ${ball.batsman}.`;
   }
   return `${ball.batsman} works ${ball.bowler} for ${ball.runs} run${ball.runs === 1 ? "" : "s"}.`;
 }
 
 /**
  * Generates 1-line ball commentary asynchronously (fire-and-forget).
- * Decision: Decoupled from `bowlNextBall` so live scoreboard updates reach WebSocket
- * clients in <50ms without waiting 500–800ms for the LLM response.
+ * Decoupled from `bowlNextBall` so live scoreboard updates reach WebSocket
+ * clients immediately without waiting for LLM latency.
  */
 export async function generateBallCommentaryAsync(
   ball: BallRow,
@@ -42,14 +42,7 @@ export async function generateBallCommentaryAsync(
 ) {
   let commentaryText = buildFallbackCommentary(ball);
 
-  /**
-   * Quota Guard (Cost & Rate-Limit Protection):
-   * Groq free tier allows ~10 RPM / 100 RPD on `openai/gpt-oss-20b`.
-   * Since the demo match bowls every 3 seconds (20 balls/min), calling Groq on every
-   * single ball would exhaust RPM within 30 seconds and break Chat Moderation / Ask AI.
-   * Solution: Call Groq ONLY when at least 1 live viewer is connected AND the delivery
-   * is a key moment (Wicket, 4, 6, or the final ball of an over).
-   */
+  // Quota guard: invoke Groq only when live viewers are watching a key delivery
   const hasLiveViewers = wsHub.getRoomSize(ball.matchId) > 0;
   const isKeyBall = ball.isWicket || ball.runs >= 4 || ball.ballInOver === 6;
 
@@ -64,8 +57,6 @@ export async function generateBallCommentaryAsync(
       const { text } = await generateText({
         model: groq("openai/gpt-oss-20b"),
         temperature: 0.6,
-        // Decision: `gpt-oss-20b` is a reasoning model; internal reasoning tokens count
-        // toward maxOutputTokens. Setting 256 + reasoningEffort: "low" prevents empty text outputs.
         maxOutputTokens: 256,
         providerOptions: {
           groq: { reasoningEffort: "low" },
@@ -81,12 +72,10 @@ export async function generateBallCommentaryAsync(
         commentaryText = cleaned;
       }
     } catch (err) {
-      // Fail open to deterministic fallback so commentary never stays blank
       console.error("[AI Commentary] Groq error (using fallback):", err);
     }
   }
 
-  // Persist commentary to Postgres and broadcast an incremental update to live clients
   try {
     await db
       .update(balls)
@@ -106,40 +95,42 @@ export async function generateBallCommentaryAsync(
 
 /**
  * Generates a 3-bullet innings/match summary asynchronously when an innings ends.
- * Decision: Guarded by active room size so idle background loops never waste daily quota.
+ * Falls back to a grounded deterministic 3-bullet summary if Groq is unavailable.
  */
 export async function generateInningsSummaryAsync(
   matchId: string,
   innings: number,
   summaryContext: string,
 ) {
-  if (wsHub.getRoomSize(matchId) === 0 || !process.env.GROQ_API_KEY) {
-    return;
+  let summary = `• Innings ${innings} wrap-up: ${summaryContext}\n• All deliveries verified and persisted in sequence.\n• Next phase of play is ready for live tracking and predictions.`;
+
+  if (wsHub.getRoomSize(matchId) > 0 && process.env.GROQ_API_KEY) {
+    try {
+      const { text } = await generateText({
+        model: groq("openai/gpt-oss-20b"),
+        temperature: 0.4,
+        maxOutputTokens: 350,
+        providerOptions: {
+          groq: { reasoningEffort: "low" },
+        },
+        abortSignal: AbortSignal.timeout(5000),
+        system:
+          "You are a cricket analyst. Write exactly 3 short bullet highlights summarizing the innings using ONLY the provided facts. Never invent numbers.",
+        prompt: summaryContext,
+      });
+
+      const cleaned = text.trim();
+      if (cleaned) {
+        summary = cleaned;
+      }
+    } catch (err) {
+      console.error("[AI Summary] Groq error (using fallback):", err);
+    }
   }
 
-  try {
-    const { text } = await generateText({
-      model: groq("openai/gpt-oss-20b"),
-      temperature: 0.4,
-      maxOutputTokens: 350,
-      providerOptions: {
-        groq: { reasoningEffort: "low" },
-      },
-      abortSignal: AbortSignal.timeout(5000),
-      system:
-        "You are a cricket analyst. Write exactly 3 short bullet highlights summarizing the innings using ONLY the provided facts. Never invent numbers.",
-      prompt: summaryContext,
-    });
-
-    const summary = text.trim();
-    if (!summary) return;
-
-    wsHub.broadcastEvent(matchId, {
-      type: "summary",
-      innings,
-      summary,
-    });
-  } catch (err) {
-    console.error("[AI Summary] Groq error:", err);
-  }
+  wsHub.broadcastEvent(matchId, {
+    type: "summary",
+    innings,
+    summary,
+  });
 }

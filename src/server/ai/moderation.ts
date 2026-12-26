@@ -13,11 +13,10 @@ export interface ModerationResult {
   reason?: string;
 }
 
-// Moderate fan chat using local rules + Groq openai/gpt-oss-20b via Vercel AI SDK 6
-export async function moderateChatMessage(
-  text: string,
-): Promise<ModerationResult> {
-  // 1. Instant local check (0ms)
+/**
+ * Deterministic 0ms pre-filter for obvious abusive words and threats.
+ */
+export function checkLocalModeration(text: string): ModerationResult {
   for (const pattern of BLOCKED_PATTERNS) {
     if (pattern.test(text)) {
       return {
@@ -26,13 +25,25 @@ export async function moderateChatMessage(
       };
     }
   }
+  return { allowed: true };
+}
+
+/**
+ * Moderate fan chat using local rules + Groq AI (`openai/gpt-oss-20b`).
+ * Fails open on transient LLM errors so legitimate fans are never blocked.
+ */
+export async function moderateChatMessage(
+  text: string,
+): Promise<ModerationResult> {
+  const localCheck = checkLocalModeration(text);
+  if (!localCheck.allowed) {
+    return localCheck;
+  }
 
   if (!process.env.GROQ_API_KEY) {
-    console.warn("[Moderation] GROQ_API_KEY is missing — skipping AI check");
     return { allowed: true };
   }
 
-  // 2. Groq AI moderation (supports English, Hindi, Hinglish & regional Indian languages)
   try {
     const { text: verdict } = await generateText({
       model: groq("openai/gpt-oss-20b"),
@@ -48,8 +59,6 @@ export async function moderateChatMessage(
     });
 
     const normalized = verdict.trim().toUpperCase();
-    console.log(`[Moderation] Groq verdict for "${text}": ${normalized}`);
-
     if (normalized.includes("BLOCK")) {
       return {
         allowed: false,

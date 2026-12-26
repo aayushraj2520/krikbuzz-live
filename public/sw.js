@@ -1,5 +1,12 @@
-const CACHE_NAME = "krikbuzz-pwa-v1";
-const PRECACHE_URLS = ["/", "/matches", "/icon.svg"];
+const CACHE_NAME = "krikbuzz-pwa-v2";
+const PRECACHE_URLS = [
+  "/",
+  "/matches",
+  "/manifest.webmanifest",
+  "/icon.svg",
+  "/icons/icon-192.png",
+  "/icons/icon-512.png",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
