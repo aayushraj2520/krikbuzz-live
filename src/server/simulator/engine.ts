@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { balls, matches } from "@/db/schema";
 import { enrichMatch } from "../routes/matches";
+import { scoreOverPredictions } from "../utils/predictions";
 import { MAX_OVERS_PER_INNINGS, formatOvers } from "../utils/scorecard";
 import { wsHub } from "../ws/hub";
 
@@ -238,7 +239,8 @@ export async function bowlNextBall(matchId: string) {
   let currentOver = activeMatch.currentOver;
   let legalBallsInOver = nextLegalBalls;
 
-  if (legalBallsInOver >= 6) {
+  const overCompleted = legalBallsInOver >= 6;
+  if (overCompleted) {
     currentOver += 1;
     legalBallsInOver = 0;
   }
@@ -251,6 +253,7 @@ export async function bowlNextBall(matchId: string) {
   let status: "upcoming" | "live" | "completed" = "live";
 
   const inningsEnded = currentOver >= MAX_OVERS_PER_INNINGS || wickets >= 10;
+  let matchCompleted = false;
 
   if (currentInnings === 1 && inningsEnded) {
     // Switch to Innings 2
@@ -267,10 +270,12 @@ export async function bowlNextBall(matchId: string) {
 
     if (chaseComplete) {
       status = "completed";
+      matchCompleted = true;
       const wicketsLeft = 10 - wickets;
       resultText = `${battingTeam} won by ${wicketsLeft} wicket${wicketsLeft === 1 ? "" : "s"}`;
     } else if (inningsEnded) {
       status = "completed";
+      matchCompleted = true;
       const target = targetRuns ?? totalRuns + 1;
       if (totalRuns === target - 1) {
         resultText = "Match Tied";
@@ -307,6 +312,16 @@ export async function bowlNextBall(matchId: string) {
     ball: newBall,
     match: enrichedMatch,
   });
+
+  // 5. Score predictions whenever an over, innings, or match completes
+  if (overCompleted || inningsEnded || matchCompleted) {
+    await scoreOverPredictions(
+      matchId,
+      activeMatch.currentInnings,
+      ballOver,
+      activeMatch.matchStartSeq,
+    );
+  }
 
   return { ball: newBall, match: enrichedMatch };
 }
