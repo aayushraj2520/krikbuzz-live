@@ -6,7 +6,7 @@ import { matches, users } from "./schema";
 async function seed() {
   console.log("Seeding Krikbuzz Live database...");
 
-  // 1. Seed always-live 'demo' match
+  // 1. Seed always-live 'demo' match with initial toss and scoreboard state
   await db
     .insert(matches)
     .values({
@@ -14,6 +14,11 @@ async function seed() {
       title: "India vs Australia — T20 Live Demo",
       teamA: "IND",
       teamB: "AUS",
+      battingTeam: "IND",
+      tossText: "IND won the toss and elected to bat",
+      innings1Score: null,
+      targetRuns: null,
+      resultText: null,
       status: "live",
       currentInnings: 1,
       currentOver: 0,
@@ -21,10 +26,11 @@ async function seed() {
       totalRuns: 0,
       wickets: 0,
       lastSeq: 0,
+      matchStartSeq: 0,
     })
     .onConflictDoNothing();
 
-  // 2. Seed Admin & Fan users (README में test logins के काम आएंगे)
+  // 2. Seed default Admin and Fan accounts for testing
   const adminHash = await bcrypt.hash("Admin@123", 10);
   const fanHash = await bcrypt.hash("Fan@123", 10);
 

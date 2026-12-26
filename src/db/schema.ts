@@ -9,7 +9,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-// 1. Users (M1: fan & admin roles)
+// 1. Users (M1: fan and admin roles)
 export const users = pgTable("users", {
   id: uuid("id").defaultRandom().primaryKey(),
   name: text("name").notNull(),
@@ -21,13 +21,20 @@ export const users = pgTable("users", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
-// 2. Matches (Always-live 'demo' match + any other matches)
+// 2. Matches (Always-live 'demo' match and any other matches)
 export const matches = pgTable("matches", {
   id: text("id").primaryKey(), // e.g., 'demo'
   title: text("title").notNull(),
   teamA: text("team_a").notNull(),
   teamB: text("team_b").notNull(),
-  status: text("status", { enum: ["live", "completed"] })
+  battingTeam: text("batting_team").notNull().default("IND"),
+  tossText: text("toss_text")
+    .notNull()
+    .default("IND won the toss and elected to bat"),
+  innings1Score: text("innings1_score"), // e.g., "48/2 (5.0)" after innings 1 ends
+  targetRuns: integer("target_runs"), // null in innings 1, innings1Runs + 1 in innings 2
+  resultText: text("result_text"), // null while live, e.g., "IND won by 12 runs"
+  status: text("status", { enum: ["upcoming", "live", "completed"] })
     .notNull()
     .default("live"),
   currentInnings: integer("current_innings").notNull().default(1),
@@ -36,6 +43,7 @@ export const matches = pgTable("matches", {
   totalRuns: integer("total_runs").notNull().default(0),
   wickets: integer("wickets").notNull().default(0),
   lastSeq: integer("last_seq").notNull().default(0),
+  matchStartSeq: integer("match_start_seq").notNull().default(0), // Marks start of current match loop for accurate stats
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -49,7 +57,7 @@ export const balls = pgTable(
       .references(() => matches.id, { onDelete: "cascade" }),
     seq: integer("seq").notNull(),
     innings: integer("innings").notNull(),
-    over: integer("over").notNull(), // 0-indexed or 1-indexed (we'll use 1-indexed overs: 1, 2, 3...)
+    over: integer("over").notNull(), // 1-indexed overs: 1, 2, 3...
     ballInOver: integer("ball_in_over").notNull(), // 1 to 6 for legal balls
     runs: integer("runs").notNull().default(0), // total runs on this delivery (bat + extras)
     batRuns: integer("bat_runs").notNull().default(0),
