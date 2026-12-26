@@ -7,7 +7,11 @@ import { wsHub } from "../ws/hub";
 
 type BallRow = typeof balls.$inferSelect;
 
-// Fast 0ms fallback commentary when no clients are watching or Groq is unavailable
+/**
+ * Deterministic 0ms fallback commentary.
+ * Decision: Guarantees instant, accurate commentary when no viewers are connected,
+ * on routine dot/single balls (to save API quota), or if Groq hits rate limits/timeouts.
+ */
 function buildFallbackCommentary(ball: BallRow): string {
   if (ball.isWicket) {
     return `OUT! ${ball.batsman} is ${ball.wicketType || "dismissed"} off ${ball.bowler}!`;
@@ -27,17 +31,29 @@ function buildFallbackCommentary(ball: BallRow): string {
   return `${ball.batsman} works ${ball.bowler} for ${ball.runs} run${ball.runs === 1 ? "" : "s"}.`;
 }
 
-// Generate 1-line commentary asynchronously without blocking the ball broadcast
+/**
+ * Generates 1-line ball commentary asynchronously (fire-and-forget).
+ * Decision: Decoupled from `bowlNextBall` so live scoreboard updates reach WebSocket
+ * clients in <50ms without waiting 500–800ms for the LLM response.
+ */
 export async function generateBallCommentaryAsync(
   ball: BallRow,
   scoreContext: string,
 ) {
   let commentaryText = buildFallbackCommentary(ball);
 
-  // Quota guard: only call Groq when at least 1 live viewer is connected
+  /**
+   * Quota Guard (Cost & Rate-Limit Protection):
+   * Groq free tier allows ~10 RPM / 100 RPD on `openai/gpt-oss-20b`.
+   * Since the demo match bowls every 3 seconds (20 balls/min), calling Groq on every
+   * single ball would exhaust RPM within 30 seconds and break Chat Moderation / Ask AI.
+   * Solution: Call Groq ONLY when at least 1 live viewer is connected AND the delivery
+   * is a key moment (Wicket, 4, 6, or the final ball of an over).
+   */
   const hasLiveViewers = wsHub.getRoomSize(ball.matchId) > 0;
+  const isKeyBall = ball.isWicket || ball.runs >= 4 || ball.ballInOver === 6;
 
-  if (hasLiveViewers && process.env.GROQ_API_KEY) {
+  if (hasLiveViewers && isKeyBall && process.env.GROQ_API_KEY) {
     try {
       const outcomeDesc = ball.isWicket
         ? `WICKET (${ball.wicketType})`
@@ -48,6 +64,8 @@ export async function generateBallCommentaryAsync(
       const { text } = await generateText({
         model: groq("openai/gpt-oss-20b"),
         temperature: 0.6,
+        // Decision: `gpt-oss-20b` is a reasoning model; internal reasoning tokens count
+        // toward maxOutputTokens. Setting 256 + reasoningEffort: "low" prevents empty text outputs.
         maxOutputTokens: 256,
         providerOptions: {
           groq: { reasoningEffort: "low" },
@@ -63,11 +81,12 @@ export async function generateBallCommentaryAsync(
         commentaryText = cleaned;
       }
     } catch (err) {
+      // Fail open to deterministic fallback so commentary never stays blank
       console.error("[AI Commentary] Groq error (using fallback):", err);
     }
   }
 
-  // Persist commentary to DB and push update to connected clients
+  // Persist commentary to Postgres and broadcast an incremental update to live clients
   try {
     await db
       .update(balls)
@@ -85,7 +104,10 @@ export async function generateBallCommentaryAsync(
   }
 }
 
-// Generate a 3-bullet innings/match summary asynchronously
+/**
+ * Generates a 3-bullet innings/match summary asynchronously when an innings ends.
+ * Decision: Guarded by active room size so idle background loops never waste daily quota.
+ */
 export async function generateInningsSummaryAsync(
   matchId: string,
   innings: number,

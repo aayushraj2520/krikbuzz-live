@@ -1,7 +1,7 @@
 import { groq } from "@ai-sdk/groq";
 import { generateText } from "ai";
-import { Router } from "express";
 import { and, asc, eq, gt } from "drizzle-orm";
+import { Router } from "express";
 import { z } from "zod";
 import { db } from "@/db";
 import { balls, matches } from "@/db/schema";
@@ -17,7 +17,11 @@ const askBodySchema = z.object({
     .max(300, "Question must be 300 characters or fewer"),
 });
 
-// Build grounded stats summary strictly from current match balls
+/**
+ * Aggregates exact batting, bowling, and recent-ball stats strictly from Postgres.
+ * Decision: Grounding the LLM in pre-computed deterministic stats prevents hallucinations
+ * and keeps the prompt compact and fast.
+ */
 function buildMatchContext(
   enriched: ReturnType<typeof enrichMatch>,
   matchBalls: Array<typeof balls.$inferSelect>,
@@ -77,7 +81,13 @@ function buildMatchContext(
     .slice(-6)
     .map(
       (b) =>
-        `Innings ${b.innings} Ov ${b.over}.${b.ballInOver}: ${b.bowler} to ${b.batsman} -> ${b.isWicket ? `W(${b.wicketType})` : b.isExtra ? `${b.extraType}+${b.runs}` : `${b.runs}r`}`,
+        `Innings ${b.innings} Ov ${b.over}.${b.ballInOver}: ${b.bowler} to ${b.batsman} -> ${
+          b.isWicket
+            ? `W(${b.wicketType})`
+            : b.isExtra
+              ? `${b.extraType}+${b.runs}`
+              : `${b.runs}r`
+        }`,
     )
     .join(" | ");
 
@@ -99,6 +109,29 @@ function buildMatchContext(
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+/**
+ * Deterministic DB fallback used if Groq is rate-limited (429) or times out.
+ * Decision: Never return a broken 500 error to the user when we already have
+ * live grounded match stats in Postgres.
+ */
+function buildGroundedFallback(
+  enriched: ReturnType<typeof enrichMatch>,
+  matchBalls: Array<typeof balls.$inferSelect>,
+): string {
+  const lastBall = matchBalls[matchBalls.length - 1];
+  const lines = [
+    `${enriched.battingTeam} are ${enriched.totalRuns}/${enriched.wickets} in ${enriched.overs} overs (CRR: ${enriched.runRate.toFixed(2)}).`,
+    lastBall
+      ? `Latest delivery: ${lastBall.bowler} to ${lastBall.batsman}.`
+      : null,
+    enriched.runsNeeded !== null
+      ? `Need ${enriched.runsNeeded} runs in ${enriched.ballsRemaining} balls (Target ${enriched.targetRuns}).`
+      : null,
+  ].filter(Boolean);
+
+  return lines.join(" ");
 }
 
 // POST /api/matches/:id/ask
@@ -125,7 +158,7 @@ askRouter.post("/:id/ask", async (req, res) => {
       return;
     }
 
-    // Fetch only balls from the current match loop
+    // Decision: Filter by `seq > matchStartSeq` so stats reflect ONLY the active match loop
     const matchBalls = await db
       .select()
       .from(balls)
@@ -138,28 +171,32 @@ askRouter.post("/:id/ask", async (req, res) => {
     const context = buildMatchContext(enriched, matchBalls);
 
     if (!process.env.GROQ_API_KEY) {
-      res.json({
-        answer: `Live Score: ${enriched.battingTeam} ${enriched.totalRuns}/${enriched.wickets} (${enriched.overs} ov). (AI key not configured)`,
-      });
+      res.json({ answer: buildGroundedFallback(enriched, matchBalls) });
       return;
     }
 
-    const { text } = await generateText({
-      model: groq("openai/gpt-oss-20b"),
-      temperature: 0.2,
-      maxOutputTokens: 350,
-      providerOptions: {
-        groq: { reasoningEffort: "low" },
-      },
-      abortSignal: AbortSignal.timeout(6000),
-      system:
-        "You are Krikbuzz AI, a live cricket match assistant. Answer the user's question concisely (2-3 sentences max) using ONLY the provided match data. Never invent players, scores, or facts. If a stat is not in the data, clearly say so.",
-      prompt: `MATCH DATA:\n${context}\n\nUSER QUESTION: ${parsed.data.question}`,
-    });
+    try {
+      const { text } = await generateText({
+        model: groq("openai/gpt-oss-20b"),
+        temperature: 0.2,
+        maxOutputTokens: 350,
+        providerOptions: {
+          groq: { reasoningEffort: "low" },
+        },
+        abortSignal: AbortSignal.timeout(6000),
+        system:
+          "You are Krikbuzz AI, a live cricket match assistant. Answer the user's question concisely (2-3 sentences max) using ONLY the provided match data. Never invent players, scores, or facts. If a stat is not in the data, clearly say so.",
+        prompt: `MATCH DATA:\n${context}\n\nUSER QUESTION: ${parsed.data.question}`,
+      });
 
-    res.json({
-      answer: text.trim() || "Unable to generate an answer right now.",
-    });
+      res.json({
+        answer: text.trim() || buildGroundedFallback(enriched, matchBalls),
+      });
+    } catch (aiErr) {
+      // Graceful degradation: serve grounded DB stats instead of failing with 500
+      console.error("[Ask AI] Groq error (using grounded DB fallback):", aiErr);
+      res.json({ answer: buildGroundedFallback(enriched, matchBalls) });
+    }
   } catch (err) {
     console.error("Error in /ask endpoint:", err);
     res.status(500).json({ error: "Failed to answer match question" });
