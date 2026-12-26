@@ -11,7 +11,7 @@ interface UseMatchSocketOptions {
   onBall: (ball: BallData, match: MatchData | null) => void;
   onCommentary: (ballId: string, seq: number, commentary: string) => void;
   onChat: (message: ChatMessageData) => void;
-  onSummary: (innings: number, summary: string) => void;
+  onSummary: (innings: number, summary: string, matchStartSeq?: number) => void;
 }
 
 /**
@@ -117,7 +117,13 @@ export function useMatchSocket({
           } else if (msg.type === "chat" && msg.message) {
             callbacksRef.current.onChat(msg.message);
           } else if (msg.type === "summary") {
-            callbacksRef.current.onSummary(msg.innings, msg.summary);
+            callbacksRef.current.onSummary(
+              msg.innings,
+              msg.summary,
+              typeof msg.matchStartSeq === "number"
+                ? msg.matchStartSeq
+                : undefined,
+            );
           }
         } catch (err) {
           console.error("WS message parse error:", err);

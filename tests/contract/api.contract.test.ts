@@ -162,4 +162,46 @@ describe("API & WebSocket contract tests", () => {
       [11, 12, 13],
     );
   });
+
+  it("drops stale innings summaries belonging to a previous matchStartSeq", async () => {
+    wsHub.setReplayLoader(async () => ({ missedBalls: [] }));
+    const summaries: Array<{ innings: number; matchStartSeq?: number }> = [];
+
+    const client = new WebSocket(`${wsBaseUrl}/ws?matchId=summary-room&since=0`);
+    client.on("message", (raw) => {
+      const parsed = JSON.parse(raw.toString("utf8"));
+      if (parsed.type === "summary") {
+        summaries.push(parsed);
+      }
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      client.on("open", () => resolve());
+      client.on("error", reject);
+    });
+    await new Promise((r) => setTimeout(r, 80));
+
+    wsHub.clearMatchSummary("summary-room", 200);
+    // Late summary from previous matchStartSeq=100 must be dropped
+    wsHub.broadcastEvent("summary-room", {
+      type: "summary",
+      innings: 2,
+      summary: "Old match summary",
+      matchStartSeq: 100,
+    });
+    // Current matchStartSeq=200 summary must pass through
+    wsHub.broadcastEvent("summary-room", {
+      type: "summary",
+      innings: 1,
+      summary: "Current innings summary",
+      matchStartSeq: 200,
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+    client.close();
+
+    assert.equal(summaries.length, 1);
+    assert.equal(summaries[0].innings, 1);
+    assert.equal(summaries[0].matchStartSeq, 200);
+  });
 });

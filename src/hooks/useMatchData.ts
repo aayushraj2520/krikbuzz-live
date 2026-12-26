@@ -199,15 +199,35 @@ export function useMatchData({ matchId, onWicket }: UseMatchDataOptions) {
     );
   }, []);
 
-  const handleSummary = useCallback((innings: number, text: string) => {
-    setSummary({ innings, text });
-  }, []);
+  const handleSummary = useCallback(
+    (innings: number, text: string, summaryMatchStartSeq?: number) => {
+      if (
+        summaryMatchStartSeq !== undefined &&
+        matchStartSeqRef.current !== null &&
+        summaryMatchStartSeq !== matchStartSeqRef.current
+      ) {
+        return;
+      }
+      setSummary({ innings, text });
+    },
+    [],
+  );
+
+  // Never show an Innings 2 summary while a new match is live in Innings 1
+  const visibleSummary =
+    summary &&
+    match &&
+    match.currentInnings === 1 &&
+    match.status === "live" &&
+    summary.innings === 2
+      ? null
+      : summary;
 
   return {
     match,
     balls,
     initialLastSeq,
-    summary,
+    summary: visibleSummary,
     chatMessages,
     loading,
     error,

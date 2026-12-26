@@ -20,6 +20,7 @@ interface ClientMeta {
 export interface InningsSummarySnapshot {
   innings: number;
   summary: string;
+  matchStartSeq?: number;
 }
 
 export type ReplayDataLoader = (
@@ -49,6 +50,7 @@ const defaultReplayLoader: ReplayDataLoader = async (matchId, since) => {
 class MatchWebSocketHub {
   private rooms = new Map<string, Set<ClientMeta>>();
   private latestSummaryByMatch = new Map<string, InningsSummarySnapshot>();
+  private activeMatchStartSeq = new Map<string, number>();
   private pubSubInitialized = false;
   private replayLoader: ReplayDataLoader = defaultReplayLoader;
 
@@ -133,14 +135,21 @@ class MatchWebSocketHub {
         client.lastSentSeq = ball.seq;
       }
 
-      // Send cached innings summary if the match is currently showing one
+      // Send cached innings summary only if it belongs to the active match loop
       const cachedSummary = this.latestSummaryByMatch.get(matchId);
-      if (cachedSummary && ws.readyState === ws.OPEN) {
+      const summaryBelongsToMatch =
+        cachedSummary &&
+        (!enrichedMatch ||
+          cachedSummary.matchStartSeq === undefined ||
+          cachedSummary.matchStartSeq === enrichedMatch.matchStartSeq);
+
+      if (summaryBelongsToMatch && ws.readyState === ws.OPEN) {
         ws.send(
           JSON.stringify({
             type: "summary",
             innings: cachedSummary.innings,
             summary: cachedSummary.summary,
+            matchStartSeq: cachedSummary.matchStartSeq,
           }),
         );
       }
@@ -173,6 +182,10 @@ class MatchWebSocketHub {
     payload: Record<string, unknown>,
   ) {
     this.ensurePubSub();
+    const matchObj = payload.match as { matchStartSeq?: number } | undefined;
+    if (typeof matchObj?.matchStartSeq === "number") {
+      this.activeMatchStartSeq.set(matchId, matchObj.matchStartSeq);
+    }
     this.localBroadcastBall(matchId, seq, payload);
     wsPubSub.publish(matchId, "ball", payload, seq);
   }
@@ -188,9 +201,25 @@ class MatchWebSocketHub {
       typeof payload.innings === "number" &&
       typeof payload.summary === "string"
     ) {
+      const summaryStartSeq =
+        typeof payload.matchStartSeq === "number"
+          ? payload.matchStartSeq
+          : undefined;
+      const currentStartSeq = this.activeMatchStartSeq.get(matchId);
+
+      // Drop late async summaries from a previous completed match loop
+      if (
+        summaryStartSeq !== undefined &&
+        currentStartSeq !== undefined &&
+        summaryStartSeq !== currentStartSeq
+      ) {
+        return;
+      }
+
       this.latestSummaryByMatch.set(matchId, {
         innings: payload.innings,
         summary: payload.summary,
+        matchStartSeq: summaryStartSeq,
       });
     }
 
@@ -198,8 +227,11 @@ class MatchWebSocketHub {
     wsPubSub.publish(matchId, "event", payload);
   }
 
-  clearMatchSummary(matchId: string) {
+  clearMatchSummary(matchId: string, newMatchStartSeq?: number) {
     this.latestSummaryByMatch.delete(matchId);
+    if (typeof newMatchStartSeq === "number") {
+      this.activeMatchStartSeq.set(matchId, newMatchStartSeq);
+    }
   }
 
   getRoomSize(matchId: string): number {

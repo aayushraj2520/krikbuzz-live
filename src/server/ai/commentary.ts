@@ -101,8 +101,12 @@ export async function generateInningsSummaryAsync(
   matchId: string,
   innings: number,
   summaryContext: string,
+  matchStartSeq?: number,
 ) {
-  let summary = `• Innings ${innings} wrap-up: ${summaryContext}\n• All deliveries verified and persisted in sequence.\n• Next phase of play is ready for live tracking and predictions.`;
+  let summary =
+    innings === 1
+      ? `• Innings 1 wrap-up: ${summaryContext}\n• All deliveries verified and persisted in sequence.\n• Second innings chase is about to begin.`
+      : `• Match wrap-up: ${summaryContext}\n• All deliveries verified and persisted in sequence.\n• A new live demo match starts on the next delivery.`;
 
   if (wsHub.getRoomSize(matchId) > 0 && process.env.GROQ_API_KEY) {
     try {
@@ -132,5 +136,6 @@ export async function generateInningsSummaryAsync(
     type: "summary",
     innings,
     summary,
+    matchStartSeq,
   });
 }

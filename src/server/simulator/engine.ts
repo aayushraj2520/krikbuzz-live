@@ -344,7 +344,7 @@ export async function bowlNextBall(matchId: string) {
   });
 
   if (txResult.shouldClearSummary) {
-    wsHub.clearMatchSummary(matchId);
+    wsHub.clearMatchSummary(matchId, txResult.matchStartSeq);
   }
 
   const enrichedMatch = enrichMatch(txResult.updatedMatch);
@@ -368,6 +368,7 @@ export async function bowlNextBall(matchId: string) {
       matchId,
       txResult.completedInnings,
       summaryContext,
+      txResult.matchStartSeq,
     );
   }
 
