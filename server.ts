@@ -4,6 +4,9 @@ import express from "express";
 import next from "next";
 import { WebSocketServer } from "ws";
 
+
+import { authRouter } from './src/server/routes/auth';
+
 const dev = process.env.NODE_ENV !== "production";
 const port = Number(process.env.PORT) || 3000;
 
@@ -22,6 +25,8 @@ async function bootstrap() {
   });
 
   // (Step 2, 3, 4 में बाकी /api/* routes यहाँ mount होंगे)
+  expressApp.use("/api/auth", authRouter);
+
 
   // 2. बाकी सारे routes Next.js handle करेगा
   expressApp.all("/{*splat}", (req, res) => {
