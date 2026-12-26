@@ -8,6 +8,7 @@ import { matchesRouter } from "./src/server/routes/matches";
 import { startDemoSimulator } from "./src/server/simulator/engine";
 import { predictionsRouter } from "./src/server/routes/predictions";
 import { chatRouter } from "./src/server/routes/chat";
+import { askRouter } from "./src/server/routes/ask";
 import { wsHub } from "./src/server/ws/hub";
 
 const dev = process.env.NODE_ENV !== "production";
@@ -31,6 +32,7 @@ nextApp.prepare().then(() => {
   expressApp.use("/api/matches", matchesRouter);
   expressApp.use("/api/matches", predictionsRouter);
   expressApp.use("/api/matches", chatRouter);
+  expressApp.use("/api/matches", askRouter);
 
   // Create single HTTP server routing /api/* to Express and everything else to Next.js
   const httpServer = createServer((req, res) => {

@@ -1,9 +1,13 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { balls, matches } from "@/db/schema";
 import { enrichMatch } from "../routes/matches";
 import { scoreOverPredictions } from "../utils/predictions";
 import { MAX_OVERS_PER_INNINGS, formatOvers } from "../utils/scorecard";
+import {
+  generateBallCommentaryAsync,
+  generateInningsSummaryAsync,
+} from "../ai/commentary";
 import { wsHub } from "../ws/hub";
 
 const SQUADS: Record<string, { batters: string[]; bowlers: string[] }> = {
@@ -313,7 +317,23 @@ export async function bowlNextBall(matchId: string) {
     match: enrichedMatch,
   });
 
-  // 5. Score predictions whenever an over, innings, or match completes
+  // 5. Generate AI commentary asynchronously (non-blocking)
+  const scoreContext = `${enrichedMatch.battingTeam} ${enrichedMatch.totalRuns}/${enrichedMatch.wickets} (${enrichedMatch.overs} ov)`;
+  void generateBallCommentaryAsync(newBall, scoreContext);
+
+  // 6. Generate AI summary when innings 1 or the match finishes
+  if ((activeMatch.currentInnings === 1 && inningsEnded) || matchCompleted) {
+    const summaryContext = matchCompleted
+      ? `Match Completed: ${enrichedMatch.title}. Innings 1: ${enrichedMatch.innings1Score}. Result: ${enrichedMatch.resultText}.`
+      : `Innings 1 Completed: ${innings1Score}. Target for ${battingTeam}: ${targetRuns} runs in 5 overs.`;
+    void generateInningsSummaryAsync(
+      matchId,
+      activeMatch.currentInnings,
+      summaryContext,
+    );
+  }
+
+  // 7. Score predictions whenever an over, innings, or match completes
   if (overCompleted || inningsEnded || matchCompleted) {
     await scoreOverPredictions(
       matchId,
@@ -330,8 +350,25 @@ export async function bowlNextBall(matchId: string) {
 let simulatorTimer: NodeJS.Timeout | null = null;
 let isTickRunning = false;
 
-export function startDemoSimulator() {
+export async function startDemoSimulator() {
   if (simulatorTimer) return;
+
+  // Auto-heal: sync matches.lastSeq with max(balls.seq) in case of a mid-tick restart
+  try {
+    const [row] = await db
+      .select({ maxSeq: sql<number>`coalesce(max(${balls.seq}), 0)::int` })
+      .from(balls)
+      .where(eq(balls.matchId, "demo"));
+
+    if (row && row.maxSeq > 0) {
+      await db
+        .update(matches)
+        .set({ lastSeq: row.maxSeq })
+        .where(eq(matches.id, "demo"));
+    }
+  } catch (err) {
+    console.error("Failed to sync demo lastSeq:", err);
+  }
 
   console.log("Starting always-live 'demo' match simulator (every 3s)...");
 

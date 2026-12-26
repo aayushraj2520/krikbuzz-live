@@ -101,6 +101,11 @@ class MatchWebSocketHub {
       }
     }
   }
+
+  // Return number of active WebSocket clients watching a match
+  getRoomSize(matchId: string): number {
+    return this.rooms.get(matchId)?.size ?? 0;
+  }
 }
 
 export const wsHub = new MatchWebSocketHub();
