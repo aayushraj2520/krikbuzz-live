@@ -81,7 +81,7 @@ export const balls = pgTable(
   ],
 );
 
-// 4. Predictions (M4: 1 prediction per fan per over, buckets: 0-5, 6-10, 11+)
+// 4. Predictions (M4: 1 prediction per fan per over per match loop, buckets: 0-5, 6-10, 11+)
 export const predictions = pgTable(
   "predictions",
   {
@@ -92,6 +92,7 @@ export const predictions = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    matchStartSeq: integer("match_start_seq").notNull().default(0),
     innings: integer("innings").notNull(),
     over: integer("over").notNull(),
     bucket: text("bucket", { enum: ["0-5", "6-10", "11+"] }).notNull(),
@@ -102,6 +103,7 @@ export const predictions = pgTable(
     uniqueIndex("predictions_unique_fan_over_idx").on(
       table.matchId,
       table.userId,
+      table.matchStartSeq,
       table.innings,
       table.over,
     ),

@@ -55,7 +55,8 @@ chatRouter.post("/:id/chat", requireAuth, async (req, res) => {
   const { text } = parsed.data;
 
   try {
-    // 1. Enforce sliding-window rate limit (5 messages per 10 seconds per user)
+    // 1. Enforce slid
+    // ing-window rate limit (5 messages per 10 seconds per user)
     const rateLimit = await checkChatRateLimit(user.id);
     if (!rateLimit.allowed) {
       res.status(429).json({

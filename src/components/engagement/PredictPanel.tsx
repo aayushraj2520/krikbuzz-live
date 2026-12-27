@@ -1,29 +1,39 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { MatchData } from "@/types/match";
+import type { BallData, MatchData } from "@/types/match";
 import { LeaderboardCard, type LeaderboardEntry } from "./LeaderboardCard";
 import {
   PendingPredictionsList,
-  type PendingPrediction,
+  type FanPredictionItem,
 } from "./PendingPredictionsList";
-import { PredictionForm, type RunBucket } from "./PredictionForm";
+import {
+  PredictionForm,
+  type OverOption,
+  type RunBucket,
+} from "./PredictionForm";
 
 interface PredictPanelProps {
   matchId?: string;
   match: MatchData | null;
+  balls: BallData[];
   token: string | null;
+  predictionTick?: number;
 }
+
+const TOTAL_OVERS = [1, 2, 3, 4, 5] as const;
 
 export function PredictPanel({
   matchId = "demo",
   match,
+  balls,
   token,
+  predictionTick = 0,
 }: PredictPanelProps) {
   // 1. Hooks
-  const [selectedOverOverride, setSelectedOverOverride] = useState<number | null>(
-    null,
-  );
+  const [selectedOverOverride, setSelectedOverOverride] = useState<
+    number | null
+  >(null);
   const [bucket, setBucket] = useState<RunBucket>("6-10");
   const [feedback, setFeedback] = useState<{
     type: "ok" | "err";
@@ -33,42 +43,64 @@ export function PredictPanel({
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [leaderboardLoading, setLeaderboardLoading] = useState(true);
   const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
-  const [pendingPredictions, setPendingPredictions] = useState<
-    PendingPrediction[]
-  >([]);
-  const [refreshTick, setRefreshTick] = useState(0);
+  const [myPredictions, setMyPredictions] = useState<FanPredictionItem[]>([]);
+  const [localRefreshTick, setLocalRefreshTick] = useState(0);
 
   // 2. Derived state
   const currentOver = match?.currentOver ?? 0;
   const legalBallsInOver = match?.legalBallsInOver ?? 0;
   const currentInnings = match?.currentInnings ?? 1;
   const matchStartSeq = match?.matchStartSeq ?? 0;
+  const isCompleted = match?.status === "completed";
 
-  // Next over that has not started yet (if balls have been bowled in currentOver+1, skip to +2)
-  const nextOpenOver =
-    legalBallsInOver > 0 ? currentOver + 2 : currentOver + 1;
-  const isInningsLocked =
-    match?.status === "completed" || nextOpenOver > 5;
+  // An over is locked if legal balls were bowled OR an opening wide/no-ball occurred
+  const currentActiveOverStarted =
+    legalBallsInOver > 0 ||
+    balls.some(
+      (b) =>
+        b.innings === currentInnings &&
+        b.over === currentOver + 1 &&
+        b.seq > matchStartSeq,
+    );
+
+  const firstOpenInCurrent = currentActiveOverStarted
+    ? currentOver + 2
+    : currentOver + 1;
+
+  // When Innings 1 Over 5 is underway, seamlessly open Innings 2 predictions
+  const targetInnings =
+    !isCompleted && currentInnings === 1 && firstOpenInCurrent > 5
+      ? 2
+      : currentInnings;
+
+  const minOpenOver =
+    targetInnings > currentInnings ? 1 : firstOpenInCurrent;
+
+  const activePredictions = myPredictions.filter(
+    (p) => p.matchStartSeq === matchStartSeq,
+  );
+
+  const overOptions: OverOption[] = TOTAL_OVERS.map((over) => {
+    const alreadyPredicted = activePredictions.some(
+      (p) => p.innings === targetInnings && p.over === over,
+    );
+    if (alreadyPredicted) {
+      return { over, state: "predicted" };
+    }
+    if (isCompleted || over < minOpenOver) {
+      return { over, state: "locked" };
+    }
+    return { over, state: "open" };
+  });
+
+  const openOvers = overOptions.filter((o) => o.state === "open");
+  const allLocked = isCompleted || (targetInnings === 2 && minOpenOver > 5);
 
   const selectedOver =
     selectedOverOverride !== null &&
-    selectedOverOverride >= nextOpenOver &&
-    selectedOverOverride <= 5
+    openOvers.some((o) => o.over === selectedOverOverride)
       ? selectedOverOverride
-      : Math.min(nextOpenOver, 5);
-
-  const activePending = pendingPredictions
-    .filter(
-      (p) =>
-        p.matchStartSeq === matchStartSeq &&
-        p.innings === currentInnings &&
-        p.over > currentOver,
-    )
-    .sort((a, b) => a.over - b.over);
-
-  const isSelectedOverLocked = activePending.some(
-    (p) => p.over === selectedOver,
-  );
+      : (openOvers[0]?.over ?? null);
 
   // 3. Effects
   useEffect(() => {
@@ -98,7 +130,32 @@ export function PredictPanel({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [matchId, refreshTick]);
+  }, [matchId, predictionTick, localRefreshTick]);
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+
+    const loadMyPredictions = async () => {
+      try {
+        const res = await fetch(`/api/matches/${matchId}/predictions/me`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && Array.isArray(data.predictions)) {
+          setMyPredictions(data.predictions);
+        }
+      } catch {
+        // Ignore transient errors while offline
+      }
+    };
+
+    void loadMyPredictions();
+    return () => {
+      cancelled = true;
+    };
+  }, [matchId, token, matchStartSeq, predictionTick, localRefreshTick]);
 
   // 4. Handlers
   const handleSubmit = async (e: React.FormEvent) => {
@@ -113,25 +170,16 @@ export function PredictPanel({
       return;
     }
 
-    if (isInningsLocked) {
+    if (allLocked || selectedOver === null) {
       setFeedback({
         type: "err",
-        text: "Final over is already underway - wait for the next innings.",
-      });
-      return;
-    }
-
-    if (isSelectedOverLocked) {
-      setFeedback({
-        type: "err",
-        text: `You already locked a prediction for Over ${selectedOver}.`,
+        text: "No open overs available right now.",
       });
       return;
     }
 
     setSubmitting(true);
     try {
-      const targetOver = Number(selectedOver);
       const res = await fetch(`/api/matches/${matchId}/predictions`, {
         method: "POST",
         headers: {
@@ -139,8 +187,8 @@ export function PredictPanel({
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          innings: currentInnings,
-          over: targetOver,
+          innings: targetInnings,
+          over: selectedOver,
           bucket,
         }),
       });
@@ -148,34 +196,39 @@ export function PredictPanel({
 
       if (!res.ok) {
         setFeedback({ type: "err", text: data.error || "Prediction failed" });
+        setLocalRefreshTick((t) => t + 1);
         return;
       }
 
-      setPendingPredictions((prev) => [
+      const created: FanPredictionItem = {
+        id: data.prediction?.id ?? `${targetInnings}-${selectedOver}`,
+        matchStartSeq,
+        innings: targetInnings,
+        over: selectedOver,
+        bucket,
+        pointsAwarded: null,
+      };
+
+      setMyPredictions((prev) => [
         ...prev.filter(
           (p) =>
             !(
               p.matchStartSeq === matchStartSeq &&
-              p.innings === currentInnings &&
-              p.over === targetOver
+              p.innings === targetInnings &&
+              p.over === selectedOver
             ),
         ),
-        {
-          matchStartSeq,
-          innings: currentInnings,
-          over: targetOver,
-          bucket,
-        },
+        created,
       ]);
 
       setFeedback({
         type: "ok",
-        text: `Locked! Predicted ${bucket} runs for Innings ${currentInnings}, Over ${targetOver}.`,
+        text: `Locked! Predicted ${bucket} runs for Innings ${targetInnings}, Over ${selectedOver}.`,
       });
 
       setBucket("6-10");
-      setSelectedOverOverride(Math.min(targetOver + 1, 5));
-      setRefreshTick((t) => t + 1);
+      setSelectedOverOverride(null);
+      setLocalRefreshTick((t) => t + 1);
     } catch {
       setFeedback({ type: "err", text: "Network error. Please try again." });
     } finally {
@@ -188,13 +241,13 @@ export function PredictPanel({
     <div className="space-y-4">
       <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#16161a]">
         <PredictionForm
+          targetInnings={targetInnings}
           currentInnings={currentInnings}
           currentOver={currentOver}
-          nextOpenOver={Math.min(nextOpenOver, 5)}
+          overOptions={overOptions}
           selectedOver={selectedOver}
           bucket={bucket}
-          isInningsLocked={isInningsLocked}
-          isSelectedOverLocked={isSelectedOverLocked}
+          allLocked={allLocked}
           submitting={submitting}
           feedback={feedback}
           onOverChange={setSelectedOverOverride}
@@ -202,11 +255,13 @@ export function PredictPanel({
           onSubmit={handleSubmit}
         />
 
-        <PendingPredictionsList
-          currentInnings={currentInnings}
-          currentOver={currentOver}
-          predictions={activePending}
-        />
+        {token && (
+          <PendingPredictionsList
+            currentInnings={currentInnings}
+            currentOver={currentOver}
+            predictions={activePredictions}
+          />
+        )}
       </div>
 
       <LeaderboardCard

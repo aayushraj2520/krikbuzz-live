@@ -41,11 +41,13 @@ export function MatchCenter({ matchId = "demo" }: MatchCenterProps) {
     chatMessages,
     loading,
     error,
+    predictionTick,
     retry,
     handleBall,
     handleCommentary,
     handleChat,
     handleSummary,
+    handleLeaderboardUpdate,
   } = useMatchData({
     matchId,
     onWicket: notifyWicket,
@@ -58,6 +60,7 @@ export function MatchCenter({ matchId = "demo" }: MatchCenterProps) {
     onCommentary: handleCommentary,
     onChat: handleChat,
     onSummary: handleSummary,
+    onLeaderboard: handleLeaderboardUpdate,
   });
 
   // 2. Derived state
@@ -129,7 +132,13 @@ export function MatchCenter({ matchId = "demo" }: MatchCenterProps) {
             />
           )}
           {activeTab === "predict" && (
-            <PredictPanel matchId={matchId} match={match} token={token} />
+            <PredictPanel
+              matchId={matchId}
+              match={match}
+              balls={balls}
+              token={token}
+              predictionTick={predictionTick}
+            />
           )}
           {activeTab === "chat" && (
             <ChatPanel

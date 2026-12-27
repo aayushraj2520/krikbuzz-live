@@ -3,14 +3,19 @@
 export const RUN_BUCKETS = ["0-5", "6-10", "11+"] as const;
 export type RunBucket = (typeof RUN_BUCKETS)[number];
 
+export interface OverOption {
+  over: number;
+  state: "open" | "locked" | "predicted";
+}
+
 interface PredictionFormProps {
+  targetInnings: number;
   currentInnings: number;
   currentOver: number;
-  nextOpenOver: number;
-  selectedOver: number;
+  overOptions: OverOption[];
+  selectedOver: number | null;
   bucket: RunBucket;
-  isInningsLocked: boolean;
-  isSelectedOverLocked: boolean;
+  allLocked: boolean;
   submitting: boolean;
   feedback: { type: "ok" | "err"; text: string } | null;
   onOverChange: (over: number) => void;
@@ -19,23 +24,27 @@ interface PredictionFormProps {
 }
 
 export function PredictionForm({
+  targetInnings,
   currentInnings,
   currentOver,
-  nextOpenOver,
+  overOptions,
   selectedOver,
   bucket,
-  isInningsLocked,
-  isSelectedOverLocked,
+  allLocked,
   submitting,
   feedback,
   onOverChange,
   onBucketChange,
   onSubmit,
 }: PredictionFormProps) {
+  const canSubmit = !submitting && !allLocked && selectedOver !== null;
+
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-bold">Predict Runs for Next Over</h2>
+        <h2 className="text-sm font-bold">
+          Predict Runs for Over{targetInnings > currentInnings ? " (Innings 2)" : ""}
+        </h2>
         <span className="rounded-md bg-zinc-100 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
           Innings {currentInnings} • Completed {currentOver}/5 ov
         </span>
@@ -53,75 +62,102 @@ export function PredictionForm({
         (one prediction per over, locked once the over starts)
       </p>
 
-      {isInningsLocked ? (
+      {allLocked ? (
         <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs font-medium text-amber-800 dark:text-amber-300">
-          Final over of Innings {currentInnings} is already underway. Upcoming
-          over predictions open at the start of the next innings.
+          All overs in this match are underway or completed. New predictions
+          open as soon as the next match starts.
         </div>
       ) : (
-        <form
-          onSubmit={onSubmit}
-          className="mt-3 flex flex-wrap items-end gap-3"
-        >
-          <div className="w-28">
-            <label
-              htmlFor="predict-target-over"
-              className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              Target Over
-            </label>
-            <input
-              id="predict-target-over"
-              type="number"
-              min={nextOpenOver}
-              max={5}
-              value={selectedOver}
-              onChange={(e) => onOverChange(Number(e.target.value))}
-              className="w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 font-mono text-sm tabular-nums outline-none focus:border-[#009270] focus-visible:ring-2 focus-visible:ring-[#009270]/30 dark:border-zinc-700"
-            />
-          </div>
-
-          <div className="min-w-[200px] flex-1">
+        <form onSubmit={onSubmit} className="mt-3 space-y-3">
+          <div>
             <span
-              id="predict-bucket-label"
-              className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+              id="predict-over-label"
+              className="mb-1.5 block text-xs font-medium text-zinc-600 dark:text-zinc-400"
             >
-              Runs Bucket
+              Select Upcoming Over (Innings {targetInnings})
             </span>
             <div
               role="group"
-              aria-labelledby="predict-bucket-label"
-              className="grid grid-cols-3 gap-2"
+              aria-labelledby="predict-over-label"
+              className="grid grid-cols-5 gap-1.5"
             >
-              {RUN_BUCKETS.map((b) => (
-                <button
-                  key={b}
-                  type="button"
-                  aria-pressed={bucket === b}
-                  onClick={() => onBucketChange(b)}
-                  className={`rounded-lg border py-2 font-mono text-sm font-bold tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#009270] ${
-                    bucket === b
-                      ? "border-[#009270] bg-[#009270] text-white"
-                      : "border-zinc-300 text-zinc-700 hover:border-[#009270] dark:border-zinc-700 dark:text-zinc-200"
-                  }`}
-                >
-                  {b}
-                </button>
-              ))}
+              {overOptions.map(({ over, state }) => {
+                const isSelected = selectedOver === over;
+                const isDisabled = state !== "open";
+                return (
+                  <button
+                    key={over}
+                    type="button"
+                    disabled={isDisabled}
+                    aria-pressed={isSelected}
+                    onClick={() => onOverChange(over)}
+                    className={`flex flex-col items-center rounded-lg border px-2 py-1.5 font-mono text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#009270] ${
+                      isSelected
+                        ? "border-[#009270] bg-[#009270] text-white"
+                        : state === "predicted"
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-[#007a5e] opacity-80 dark:text-emerald-400"
+                          : state === "locked"
+                            ? "border-zinc-200 bg-zinc-100 text-zinc-400 opacity-60 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-600"
+                            : "border-zinc-300 text-zinc-700 hover:border-[#009270] dark:border-zinc-700 dark:text-zinc-200"
+                    }`}
+                  >
+                    <span className="font-bold tabular-nums">Ov {over}</span>
+                    <span className="text-[10px] font-medium">
+                      {state === "predicted"
+                        ? "Saved"
+                        : state === "locked"
+                          ? "Locked"
+                          : "Open"}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={submitting || isSelectedOverLocked}
-            className="rounded-lg bg-[#009270] px-5 py-2 text-sm font-bold text-white transition hover:bg-[#007a5e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#009270] disabled:opacity-50"
-          >
-            {submitting
-              ? "Saving..."
-              : isSelectedOverLocked
-                ? "Locked"
-                : "Predict"}
-          </button>
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="min-w-[200px] flex-1">
+              <span
+                id="predict-bucket-label"
+                className="mb-1.5 block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+              >
+                Runs Bucket
+              </span>
+              <div
+                role="group"
+                aria-labelledby="predict-bucket-label"
+                className="grid grid-cols-3 gap-2"
+              >
+                {RUN_BUCKETS.map((b) => (
+                  <button
+                    key={b}
+                    type="button"
+                    aria-pressed={bucket === b}
+                    onClick={() => onBucketChange(b)}
+                    className={`rounded-lg border py-2 font-mono text-sm font-bold tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#009270] ${
+                      bucket === b
+                        ? "border-[#009270] bg-[#009270] text-white"
+                        : "border-zinc-300 text-zinc-700 hover:border-[#009270] dark:border-zinc-700 dark:text-zinc-200"
+                    }`}
+                  >
+                    {b}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={!canSubmit}
+              className="rounded-lg bg-[#009270] px-5 py-2 text-sm font-bold text-white transition hover:bg-[#007a5e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#009270] disabled:opacity-50"
+            >
+              {submitting
+                ? "Saving..."
+                : selectedOver === null
+                  ? "All Predicted"
+                  : `Predict Ov ${selectedOver}`}
+            </button>
+          </div>
         </form>
       )}
 

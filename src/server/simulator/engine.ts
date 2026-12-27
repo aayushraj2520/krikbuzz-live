@@ -383,6 +383,12 @@ export async function bowlNextBall(matchId: string) {
       txResult.ballOver,
       txResult.matchStartSeq,
     );
+
+    wsHub.broadcastEvent(matchId, {
+      type: "leaderboard",
+      innings: txResult.completedInnings,
+      over: txResult.ballOver,
+    });
   }
 
   return { ball: txResult.newBall, match: enrichedMatch };

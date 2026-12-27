@@ -84,6 +84,12 @@ describe("API & WebSocket contract tests", () => {
     });
     assert.equal(fanSim.status, 403);
 
+    // Unauthenticated predictions/me -> 401
+    const unauthPreds = await fetch(
+      `${baseUrl}/api/matches/demo/predictions/me`,
+    );
+    assert.equal(unauthPreds.status, 401);
+
     // Invalid prediction bucket -> 400
     const badBucket = await fetch(`${baseUrl}/api/matches/demo/predictions`, {
       method: "POST",

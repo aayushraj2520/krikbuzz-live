@@ -12,6 +12,7 @@ interface UseMatchSocketOptions {
   onCommentary: (ballId: string, seq: number, commentary: string) => void;
   onChat: (message: ChatMessageData) => void;
   onSummary: (innings: number, summary: string, matchStartSeq?: number) => void;
+  onLeaderboard?: () => void;
 }
 
 /**
@@ -25,18 +26,31 @@ export function useMatchSocket({
   onCommentary,
   onChat,
   onSummary,
+  onLeaderboard,
 }: UseMatchSocketOptions) {
   const [status, setStatus] = useState<WsStatus>("connecting");
 
   const lastSeqRef = useRef<number>(initialLastSeq ?? 0);
   const fetchingGapRef = useRef<boolean>(false);
-  const callbacksRef = useRef({ onBall, onCommentary, onChat, onSummary });
+  const callbacksRef = useRef({
+    onBall,
+    onCommentary,
+    onChat,
+    onSummary,
+    onLeaderboard,
+  });
 
   const isReady = initialLastSeq !== null;
 
   useEffect(() => {
-    callbacksRef.current = { onBall, onCommentary, onChat, onSummary };
-  }, [onBall, onCommentary, onChat, onSummary]);
+    callbacksRef.current = {
+      onBall,
+      onCommentary,
+      onChat,
+      onSummary,
+      onLeaderboard,
+    };
+  }, [onBall, onCommentary, onChat, onSummary, onLeaderboard]);
 
   useEffect(() => {
     if (initialLastSeq !== null && initialLastSeq > lastSeqRef.current) {
@@ -124,6 +138,8 @@ export function useMatchSocket({
                 ? msg.matchStartSeq
                 : undefined,
             );
+          } else if (msg.type === "leaderboard") {
+            callbacksRef.current.onLeaderboard?.();
           }
         } catch (err) {
           console.error("WS message parse error:", err);

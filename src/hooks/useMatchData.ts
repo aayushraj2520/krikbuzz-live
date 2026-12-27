@@ -44,6 +44,7 @@ export function useMatchData({ matchId, onWicket }: UseMatchDataOptions) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const [predictionTick, setPredictionTick] = useState(0);
 
   const matchStartSeqRef = useRef<number | null>(null);
   const latestMatchSeqRef = useRef<number>(0);
@@ -213,6 +214,10 @@ export function useMatchData({ matchId, onWicket }: UseMatchDataOptions) {
     [],
   );
 
+  const handleLeaderboardUpdate = useCallback(() => {
+    setPredictionTick((t) => t + 1);
+  }, []);
+
   // Never show an Innings 2 summary while a new match is live in Innings 1
   const visibleSummary =
     summary &&
@@ -231,10 +236,12 @@ export function useMatchData({ matchId, onWicket }: UseMatchDataOptions) {
     chatMessages,
     loading,
     error,
+    predictionTick,
     retry,
     handleBall,
     handleCommentary,
     handleChat,
     handleSummary,
+    handleLeaderboardUpdate,
   };
 }

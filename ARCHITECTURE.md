@@ -124,7 +124,7 @@ src/
 | `users` | `id`, `name`, `email` (unique), `passwordHash` (bcrypt), `role` (`fan` \| `admin`) |
 | `matches` | `id`, `title`, `teamA`, `teamB`, `battingTeam`, `innings1Score`, `targetRuns`, `status`, `currentInnings`, `currentOver`, `legalBallsInOver`, `totalRuns`, `wickets`, `lastSeq`, `matchStartSeq` |
 | `balls` | `id`, `matchId`, `seq`, `innings`, `over`, `ballInOver`, `runs`, `batRuns`, `isExtra`, `extraType`, `isLegal`, `isWicket`, `wicketType`, `batsman`, `bowler`, `commentary` — **Unique Index on `(match_id, seq)`** |
-| `predictions` | `id`, `matchId`, `userId`, `innings`, `over`, `bucket`, `pointsAwarded` — **Unique Index on `(match_id, user_id, innings, over)`** |
+| `predictions` | `id`, `matchId`, `userId`, `matchStartSeq`, `innings`, `over`, `bucket`, `pointsAwarded` — **Unique Index on `(match_id, user_id, match_start_seq, innings, over)`** |
 | `chat_messages` | `id`, `matchId`, `userId`, `userName`, `text`, `createdAt` — **Index on `(match_id, created_at)`** |
 
 ---
